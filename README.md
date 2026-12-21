@@ -136,6 +136,17 @@ Use the files as ordinary SVG images:
 <img src="svg/mimesia-gallery.svg" alt="Mimesia · Gallery" height="48">
 ```
 
+### Composer
+
+To install the generated SVGs in a PHP project, add the GitHub repository as a VCS repository and require the package:
+
+```sh
+composer config repositories.mimesia-wordmarks vcs https://github.com/mimesia/wordmarks.git
+composer require mimesia/wordmarks:dev-main
+```
+
+The assets are installed in `vendor/mimesia/wordmarks/svg/` by default. No PHP dependencies, Python installation or font files are required to use them. To pick up newly committed wordmarks, run `composer update mimesia/wordmarks` in the consuming project.
+
 See also the [deLogo Mimesia page](https://delogo.nl/mimesia).
 
 ## Test

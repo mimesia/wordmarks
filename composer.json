@@ -1,0 +1,12 @@
+{
+    "name": "mimesia/wordmarks",
+    "description": "Outlined SVG wordmarks for the Mimesia family of brands.",
+    "type": "library",
+    "homepage": "https://delogo.nl/mimesia",
+    "keywords": [
+        "mimesia",
+        "wordmark",
+        "branding",
+        "svg"
+    ]
+}
