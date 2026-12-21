@@ -1,0 +1,82 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import hashlib
+import unittest
+import xml.etree.ElementTree as ET
+
+from test_generate import make_font
+try:
+    import generate_installed as gi
+except (ImportError, SystemExit):
+    gi = None
+
+
+@unittest.skipIf(gi is None, "Install requirements-installed.txt to test the installed-font backend")
+class InstalledGeneratorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = gi.QGuiApplication.instance() or gi.QGuiApplication(["wordmark-tests"])
+
+    def check_fixture(self, is_ttf: bool) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Register only a synthetic test font in the process's desktop font database.
+            path = make_font(root, is_ttf)
+            font_id = gi.QFontDatabase.addApplicationFont(str(path))
+            self.assertGreaterEqual(font_id, 0)
+            try:
+                family = gi.QFontDatabase.applicationFontFamilies(font_id)[0]
+                font, resolved, axes = gi.installed_font(family, allow_other_font=True)
+                self.assertEqual(axes["wght"].minimumValue(), 400)
+                self.assertEqual(axes["wght"].maximumValue(), 800)
+                gi.check_weight(font, resolved, axes)
+                run = gi.shape_run(font, resolved, "M")
+                self.assertAlmostEqual(run.boundingRect().width(), 265.0, delta=0.1)
+                separate = sum(gi.shape_run(font, resolved, c).boundingRect().width() for c in "Mi")
+                self.assertAlmostEqual(gi.shape_run(font, resolved, "Mi").boundingRect().width(),
+                                       separate + 30.0, delta=0.1)
+                runs = [gi.shape_run(font, resolved, t) for t in (gi.PREFIX, gi.SEPARATOR, "Company")]
+                mark = gi.compose(*runs, 125)
+                self.assertAlmostEqual(mark.boundingRect().width(),
+                                       sum(r.boundingRect().width() for r in runs) + 250, delta=0.1)
+
+                out = root / "svg"
+                args = (out, list(gi.BRANDS), gi.DEFAULT_GAP, gi.DEFAULT_PADDING, "currentColor")
+                self.assertEqual(gi.generate_installed(*args, family=family, allow_other_font=True), 17)
+                files = sorted(out.glob("*.svg"))
+                self.assertEqual(len(files), 17)
+                heights, widths = set(), set()
+                for f in files:
+                    node = ET.parse(f).getroot()
+                    x, y, w, h = map(int, node.attrib["viewBox"].split())
+                    self.assertEqual((x, y), (0, 0))
+                    widths.add(w)
+                    heights.add(h)
+                    self.assertEqual([c.tag.split("}")[-1] for c in node], ["title", "path"])
+                    self.assertEqual(node[0].text, node.attrib["aria-label"])
+                    self.assertGreater(len(node[1].attrib["d"]), 100)
+                    self.assertEqual(node[1].attrib["fill"], "currentColor")
+                self.assertEqual(len(heights), 1)
+                self.assertGreater(len(widths), 1)
+                self.assertEqual(ET.parse(out / "mimesia-xyz.svg").getroot()[0].text, "Mimesia · _xyz_")
+                self.assertEqual((out / "preview.html").read_text(encoding="utf-8").count("<img "), 17)
+                self.assertEqual(len(list(out.iterdir())), 18)
+                hashes = {f.name: hashlib.sha256(f.read_bytes()).digest() for f in out.iterdir()}
+                gi.generate_installed(*args, family=family, allow_other_font=True)
+                self.assertEqual(hashes, {f.name: hashlib.sha256(f.read_bytes()).digest() for f in out.iterdir()})
+                with self.assertRaisesRegex(ValueError, "Expected a Myriad family"):
+                    gi.generate_installed(*args, family=family)
+                with self.assertRaisesRegex(ValueError, "Missing glyphs"):
+                    gi.shape_run(font, resolved, "🍎")
+            finally:
+                gi.QFontDatabase.removeApplicationFont(font_id)
+
+    def test_truetype(self):
+        self.check_fixture(True)
+
+    def test_cff2(self):
+        self.check_fixture(False)
+
+
+if __name__ == "__main__":
+    unittest.main()

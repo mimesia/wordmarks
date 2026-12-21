@@ -1,0 +1,2 @@
+fonttools==4.61.1
+PySide6-Essentials==6.12.1

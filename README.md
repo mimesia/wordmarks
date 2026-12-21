@@ -7,15 +7,53 @@ A generator and collection of vector wordmarks for the Mimesia family of brands.
 - Myriad Variable, upright (the font's default axis settings except weight).
 - Variable weight: `wght=500`.
 - A glyph for the middle dot (U+00B7), with an equal **visible** gap of 0.125 em on either side. The gap is measured between the outlines, not the glyph advance widths.
-- OpenType shaping and kerning via HarfBuzz; outlines via fontTools.
+- OpenType shaping and kerning via the desktop font system (Qt), or via HarfBuzz and fontTools when using a font file.
 - One SVG per wordmark, with a common canvas height and baseline across the batch and width calculated individually.
 - One outlined path per SVG, without text rendering, font resources or external dependencies. The accessible name is included as metadata.
 
 ## Generate
 
-Use Python 3.10 or later. You need your own locally licensed Myriad Variable `.otf` or `.ttf` file. No font files are included or needed to display the generated SVGs.
+Use Python 3.10 or later. No font files are included or needed to display the generated SVGs. Generation requires a locally licensed Myriad Variable font, either installed in the desktop font system or available as an ordinary font file.
 
-Clone the repository and install the dependencies:
+### Option A — Adobe Fonts / installed font (no font file required)
+
+1. Open [Myriad Variable on Adobe Fonts](https://fonts.adobe.com/fonts/myriad-variable) and add the family to your Adobe account.
+2. Open Creative Cloud desktop, go to **Fonts → Added fonts**, and choose **Install family** for Myriad Variable so third-party desktop applications can use it. Stay signed in while generating the wordmarks.
+3. Clone the repository and install the dependencies for the installed-font generator:
+
+```sh
+git clone https://github.com/mimesia/wordmarks.git
+cd wordmarks
+python -m pip install -r requirements-installed.txt
+```
+
+Check whether the desktop font system exposes Myriad's variable axes:
+
+```sh
+python generate_installed.py --list-fonts
+```
+
+Then generate the full family:
+
+```sh
+python generate_installed.py
+```
+
+A single suitable upright Myriad variable family is detected automatically. If multiple are available, use the exact installed family name printed by `--list-fonts`:
+
+```sh
+python generate_installed.py --family "Myriad VF"
+```
+
+The example family name may differ on your system. The script refuses static fonts and fallback fonts, checks that the renderer responds to the variable weight axis, and retains the same spacing, canvas, accessible labels and preview conventions as the file-based generator. Use `--gap`, `--padding`, `--fill`, `--brand`, `--out` and `--no-preview` as below.
+
+This method uses Qt 6.12's native desktop font system (DirectWrite on Windows; the platform font backend elsewhere). It shapes the requested wordmark strings and obtains their individual glyph-run outlines, without reading or copying Adobe's managed font files or accessing Typekit's web fonts. **Do not use a font from a web project as input.** See Adobe's [desktop font licensing FAQ](https://helpx.adobe.com/fonts/web/font-licensing/font-licensing.html) and [instructions for installing activated fonts](https://helpx.adobe.com/creative-cloud/apps/integration-with-other-apps/manage-fonts/install-fonts.html).
+
+If the list is empty or no `wght` axis is shown, check that the font was installed for use outside Adobe apps, then restart Creative Cloud and the script. Do not generate marks using a substitute font.
+
+### Option B — local font file
+
+If you have a separately accessible, locally licensed Myriad Variable `.otf` or `.ttf` file, the original HarfBuzz/fontTools generator remains available. Clone the repository and install its dependencies:
 
 ```sh
 git clone https://github.com/mimesia/wordmarks.git
@@ -29,7 +67,7 @@ Create a local `fonts/` directory and put the font there. Adapt the filename to 
 python generate.py "fonts/MyriadVariableConcept.otf"
 ```
 
-The generator writes 17 files into `svg/`, plus a local `svg/preview.html` proof sheet. Open the proof sheet in a browser to compare all wordmarks at the same height. On systems with a compatible native HarfBuzz library installed, the generator can use it when the Python binding is unavailable.
+Both generators write 17 files into `svg/`, plus a local `svg/preview.html` proof sheet. Open the proof sheet in a browser to compare all wordmarks at the same height. On systems with a compatible native HarfBuzz library installed, the generator can use it when the Python binding is unavailable.
 
 The default fill is `currentColor` (black when loaded as an external image, inherits from surrounding CSS when used as inline SVG). Explicitly specify a fill when needed:
 
@@ -40,7 +78,7 @@ python generate.py "fonts/MyriadVariableConcept.otf" --brand Studio
 python generate.py --help
 ```
 
-By default, the full batch is always regenerated. Added brands can affect the common vertical bounds; regenerate and review the entire family together. For reproducible output, use the same font file, options, and dependency versions.
+By default, the full batch is always regenerated. Added brands can affect the common vertical bounds; regenerate and review the entire family together. For reproducible output, use the same generator, font version, options, dependency versions and (for the installed-font generator) operating-system font backend. Both methods follow the same design rules but their rendered path coordinates may not be byte-identical.
 
 ## Wordmarks
 
@@ -82,8 +120,8 @@ See also the [deLogo Mimesia page](https://delogo.nl/mimesia).
 python -m unittest discover -s tests
 ```
 
-The tests create synthetic TrueType and CFF2 variable-font fixtures in temporary directories; no Myriad file is required. They verify the weight interpolation, kerning, inter-run spacing, 17 SVG outputs, common dimensions, accessible labels, and deterministic reruns.
+The tests create synthetic TrueType and CFF2 variable-font fixtures in temporary directories; no Myriad file is required. They verify the weight interpolation, kerning, inter-run spacing, 17 SVG outputs, common dimensions, accessible labels, and deterministic reruns. Install `requirements-installed.txt` as well to run the Qt tests; they are skipped if Qt is unavailable.
 
 ## Font files and rights
 
-The source font is a separately licensed asset and must never be added to this repository. The `fonts/` directory and common font file extensions are ignored by Git. Keep any source fonts outside the published artwork directory. The generator and Mimesia artwork do not yet have a specified public licence in this repository.
+The source font is a separately licensed asset and must never be added to this repository. Adobe Fonts activation can be used via the installed-font generator; no font files need to be located, extracted or copied. The `fonts/` directory and common font file extensions are ignored by Git. Keep any source fonts outside the published artwork directory. The generator and Mimesia artwork do not yet have a specified public licence in this repository.
