@@ -40,14 +40,14 @@ class InstalledGeneratorTests(unittest.TestCase):
                 self.assertNotEqual(gi.outline_data(gi.shape_run(italic_font, italic_resolved, "xyz")),
                                     gi.outline_data(gi.shape_run(font, resolved, "xyz")))
                 run = gi.shape_run(font, resolved, "M")
-                self.assertAlmostEqual(run.boundingRect().width(), 265.0, delta=0.1)
+                self.assertAlmostEqual(run.boundingRect().width(), 290.0, delta=0.1)
                 separate = sum(gi.shape_run(font, resolved, c).boundingRect().width() for c in "Mi")
                 self.assertAlmostEqual(gi.shape_run(font, resolved, "Mi").boundingRect().width(),
                                        separate + 30.0, delta=0.1)
                 runs = [gi.shape_run(font, resolved, t) for t in (gi.PREFIX, gi.SEPARATOR, "Company")]
-                mark = gi.compose(*runs, 125)
+                mark = gi.compose(*runs, gi.DEFAULT_GAP * gi.EM)
                 self.assertAlmostEqual(mark.boundingRect().width(),
-                                       sum(r.boundingRect().width() for r in runs) + 250, delta=0.1)
+                                       sum(r.boundingRect().width() for r in runs) + 300, delta=0.1)
 
                 out = root / "svg"
                 args = (out, list(gi.BRANDS), gi.DEFAULT_GAP, gi.DEFAULT_PADDING, "currentColor")
@@ -68,11 +68,29 @@ class InstalledGeneratorTests(unittest.TestCase):
                 self.assertEqual(len(heights), 1)
                 self.assertGreater(len(widths), 1)
                 self.assertEqual(ET.parse(out / "mimesia-xyz.svg").getroot()[0].text, "Mimesia · xyz")
-                self.assertEqual((out / "preview.html").read_text(encoding="utf-8").count("<img "), 17)
+                proof = (out / "preview.html").read_text(encoding="utf-8")
+                self.assertEqual(proof.count("<img "), 34)
+                self.assertIn("background: #2269ca", proof)
+                self.assertIn("filter: brightness(0) invert(1)", proof)
+                for f in files:
+                    self.assertEqual(proof.count(f'src="{f.name}"'), 2)
                 self.assertEqual(len(list(out.iterdir())), 18)
                 hashes = {f.name: hashlib.sha256(f.read_bytes()).digest() for f in out.iterdir()}
                 gi.generate_installed(*args, family=family, allow_other_font=True)
                 self.assertEqual(hashes, {f.name: hashlib.sha256(f.read_bytes()).digest() for f in out.iterdir()})
+                custom, custom_family, custom_axes = gi.installed_font(
+                    family, allow_other_font=True, wght=500, wdth=85)
+                gi.check_axes(custom, custom_family, custom_axes, wght=500, wdth=85)
+                self.assertAlmostEqual(gi.shape_run(custom, custom_family, "M").boundingRect().width(),
+                                       255.0, delta=0.1)
+                custom_args = (root / "custom", *args[1:])
+                gi.generate_installed(*custom_args, family=family, allow_other_font=True,
+                                      wght=500, wdth=85)
+                for name in ("mimesia-company.svg", "mimesia-xyz.svg"):
+                    self.assertNotEqual((out / name).read_bytes(), (root / "custom" / name).read_bytes())
+                for coords, message in (({"wdth": 70}, "wdth=70"), ({"wght": 1000}, "wght=1000")):
+                    with self.assertRaisesRegex(ValueError, message):
+                        gi.generate_installed(*custom_args, family=family, allow_other_font=True, **coords)
                 with self.assertRaisesRegex(ValueError, "Expected a Myriad family"):
                     gi.generate_installed(*args, family=family)
                 with self.assertRaisesRegex(ValueError, "Missing glyphs"):

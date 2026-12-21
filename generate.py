@@ -2,7 +2,7 @@
 """Generate path-only Mimesia SVG wordmarks from a locally licensed variable font.
 
 Install: python -m pip install -r requirements.txt
-Run:     python generate.py "fonts/MyriadVariableConcept.otf"
+Run:     python generate.py "fonts/MyriadVariableConcept.otf" --italic-font "fonts/MyriadVariableConcept-Italic.otf"
 See --help for the spacing, color, output directory and additional brands.
 
 No font file, font subset, text element or web font is written to the output.
@@ -20,6 +20,7 @@ import math
 from pathlib import Path
 import re
 import sys
+import xml.etree.ElementTree as ET
 
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.svgPathPen import SVGPathPen
@@ -34,11 +35,13 @@ BRANDS = (
 )
 PREFIX = "Mimesia"
 SEPARATOR = "\u00b7"
-WEIGHT = 500
+WEIGHT = 600
 WIDTH = 90
-DESIGN_AXES = {"wght": WEIGHT, "wdth": WIDTH}
-DEFAULT_GAP = 0.125  # em, measured between the visible outlines
+DEFAULT_GAP = 0.15  # em, measured between the visible outlines
 DEFAULT_PADDING = 0.02  # em, same on every side
+MIMESIA_BLUE = "#2269ca"  # mimesia/blue, scss/blue.scss
+README_START = "<!-- wordmarks:start -->"
+README_END = "<!-- wordmarks:end -->"
 
 @dataclass(frozen=True)
 class Brand:
@@ -246,9 +249,13 @@ def svg_markup(run: Run, label: str, fill: str,
 
 
 def preview_html(items: list[tuple[str, str]]) -> str:
+    def image(filename: str, label: str) -> str:
+        src = escape(filename, quote=True)
+        return f'<a href="{src}"><img src="{src}" alt="{escape(label, quote=True)}"></a>'
+
     rows = "\n".join(
-        f'    <li><a href="{escape(filename, quote=True)}"><img '
-        f'src="{escape(filename, quote=True)}" alt="{escape(label, quote=True)}"></a></li>'
+        f'      <tr><td>{image(filename, label)}</td>'
+        f'<td class="blue">{image(filename, label)}</td></tr>'
         for filename, label in items
     )
     return f"""<!doctype html>
@@ -261,45 +268,122 @@ def preview_html(items: list[tuple[str, str]]) -> str:
 :root {{ color-scheme: light; }}
 body {{ margin: 0; padding: 2rem; background: white; color: black; font: 1rem/1.5 system-ui, sans-serif; }}
 h1 {{ font-size: 1.25rem; font-weight: 500; margin: 0 0 1.5rem; }}
-ul {{ list-style: none; padding: 0; margin: 0; display: grid; gap: 1.25rem; }}
-li {{ overflow-x: auto; padding: .25rem 0; }}
-img {{ display: block; height: 2.5rem; width: auto; }}
-a {{ display: inline-block; }}
+.proof {{ overflow-x: auto; }}
+table {{ border-collapse: collapse; width: 100%; }}
+th, td {{ width: 50%; text-align: left; padding: .875rem 1rem; vertical-align: middle; }}
+th {{ font-weight: 500; }}
+td img {{ display: block; height: 2.5rem; width: auto; max-width: none; filter: brightness(0); }}
+.blue {{ background: {MIMESIA_BLUE}; color: white; }}
+.blue img {{ filter: brightness(0) invert(1); }}
+a {{ display: inline-block; color: inherit; }}
 a:focus-visible {{ outline: 2px solid currentColor; outline-offset: 4px; }}
 </style>
 </head>
 <body>
 <h1>Mimesia wordmarks</h1>
-<ul>
+<div class="proof">
+  <table aria-label="Wordmark color comparison">
+    <thead><tr><th scope="col">Black on white</th><th scope="col" class="blue">White on Mimesia Blue</th></tr></thead>
+    <tbody>
 {rows}
-</ul>
+    </tbody>
+  </table>
+</div>
 </body>
 </html>
 """
 
 
-def font_location(font: TTFont, italic: bool, allow_other_font: bool):
+
+def readme_gallery(items: list[tuple[str, str]]) -> str:
+    """Embed the existing SVGs directly, at one consistent display height."""
+    lines = ["| Wordmark | SVG |", "| --- | --- |"]
+    for filename, label in items:
+        src = f"svg/{filename}"
+        alt = escape(label, quote=True).replace("|", "&#124;")
+        lines.append(f'| <img src="{src}" alt="{alt}" height="32"> | [`{filename}`]({src}) |')
+    return "\n".join(lines)
+
+
+def refresh_readme_gallery(out: Path, readme: Path) -> bool:
+    """Refresh only the marked gallery, including extra SVGs in the directory."""
+    if not readme.is_file():
+        return False
+    original = readme.read_text(encoding="utf-8")
+    if original.count(README_START) != 1 or original.count(README_END) != 1:
+        return False
+    before, remainder = original.split(README_START, 1)
+    if README_END not in remainder:
+        return False
+    _, after = remainder.split(README_END, 1)
+    files = {path.name: path for path in out.glob("mimesia-*.svg")
+             if re.fullmatch(r"mimesia-[a-z0-9-]+\.svg", path.name) and path.is_file()}
+    order = [slug(parse_brand(b).text) + ".svg" for b in BRANDS]
+    names = [name for name in order if name in files]
+    names.extend(sorted(files.keys() - set(names)))
+    items = []
+    for name in names:
+        root = ET.parse(files[name]).getroot()
+        label = root.get("aria-label") or root.findtext("{http://www.w3.org/2000/svg}title") or name
+        items.append((name, label))
+    updated = before + README_START + "\n\n" + readme_gallery(items) + "\n\n" + README_END + after
+    if updated != original:
+        readme.write_text(updated, encoding="utf-8", newline="\n")
+        return True
+    return False
+
+
+def refresh_project_gallery(out: Path) -> None:
+    # Keep test/custom output entirely self-contained. Only the repository's
+    # own svg/ directory may refresh its README; preserve the rest of the file.
+    project = Path(__file__).resolve().parent
+    if out.resolve() == project / "svg" and refresh_readme_gallery(out, project / "README.md"):
+        print("Updated the README wordmark gallery.")
+
+
+def design_axes(wght: float = WEIGHT, wdth: float = WIDTH) -> dict[str, float]:
+    values = {"wght": wght, "wdth": wdth}
+    for tag, value in values.items():
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{tag} must be finite and positive.")
+    return values
+
+
+def requested_coordinates(wght: float, wdth: float) -> str:
+    return f"wght={number(wght)} and wdth={number(wdth)}"
+
+
+def add_axis_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--wght", "--weight", type=finite_nonnegative, default=WEIGHT,
+                        help=f"Variable weight coordinate (default: {WEIGHT})")
+    parser.add_argument("--wdth", "--width", type=finite_nonnegative, default=WIDTH,
+                        help=f"Variable width coordinate (default: {WIDTH})")
+
+
+def font_location(font: TTFont, italic: bool, allow_other_font: bool, requested: dict[str, float]):
     family = font["name"].getBestFamilyName() or ""
     if "myriad" not in family.casefold() and not allow_other_font:
         raise ValueError(f"Expected Myriad Variable, found {family!r}.")
     if "fvar" not in font:
-        raise ValueError("This font is not variable; wght=500 and wdth=90 are required.")
+        raise ValueError("This font is not variable; variable weight and width axes are required.")
     actual_italic = bool(font["OS/2"].fsSelection & 1 or font["head"].macStyle & 2)
     if actual_italic != italic:
         raise ValueError(f"Expected a genuine {'italic' if italic else 'upright'} face, found {family!r}.")
     axes = {axis.axisTag: axis for axis in font["fvar"].axes}
-    for tag, value in DESIGN_AXES.items():
+    for tag, value in requested.items():
         axis = axes.get(tag)
         if axis is None or not axis.minValue <= value <= axis.maxValue:
-            raise ValueError(f"The variable {tag} axis must support {tag}={value}.")
+            raise ValueError(f"The variable {tag} axis must support {tag}={number(value)}.")
     location = {tag: axis.defaultValue for tag, axis in axes.items()}
-    location.update(DESIGN_AXES)
+    location.update(requested)
     return family, location
 
 
 def generate(font_path: Path, out: Path, brands: list[str], gap: float,
              padding: float, fill: str, allow_other_font: bool, preview: bool,
-             italic_font_path: Path | None = None) -> int:
+             italic_font_path: Path | None = None, *, wght: float = WEIGHT,
+             wdth: float = WIDTH) -> int:
+    requested = design_axes(wght, wdth)
     parsed = [parse_brand(brand) for brand in brands]
     names = [slug(brand.text) for brand in parsed]
     if len(set(names)) != len(names):
@@ -314,7 +398,7 @@ def generate(font_path: Path, out: Path, brands: list[str], gap: float,
             if path.suffix.lower() not in {".otf", ".ttf"}:
                 raise ValueError("Provide local OpenType .otf or .ttf variable fonts.")
             font = stack.enter_context(TTFont(path))
-            family, location = font_location(font, italic, allow_other_font)
+            family, location = font_location(font, italic, allow_other_font, requested)
             upem = font["head"].unitsPerEm
             if italic and upem != faces[False][2]:
                 raise ValueError("The roman and italic fonts must have matching units per em.")
@@ -348,6 +432,7 @@ def generate(font_path: Path, out: Path, brands: list[str], gap: float,
     out.mkdir(parents=True, exist_ok=True)
     for filename, markup in assets.items():
         (out / filename).write_text(markup, encoding="utf-8", newline="\n")
+    refresh_project_gallery(out)
     print(f"{family}: " + ", ".join(f"{tag}={number(value)}" for tag, value in location.items()))
     print(f"Generated {len(brands)} SVG wordmarks in {out.resolve()}")
     if preview:
@@ -368,8 +453,9 @@ def main() -> int:
     parser.add_argument("font", type=Path, help="Local licensed Myriad Variable .otf or .ttf")
     parser.add_argument("--italic-font", type=Path, help="Local licensed Myriad Variable Italic .otf or .ttf")
     parser.add_argument("--out", type=Path, default=Path("svg"), help="Output directory (default: svg)")
+    add_axis_arguments(parser)
     parser.add_argument("--gap", type=finite_nonnegative, default=DEFAULT_GAP,
-                        help="Visible gap on either side of the dot, in em (default: 0.125)")
+                        help=f"Visible gap on either side of the dot, in em (default: {DEFAULT_GAP})")
     parser.add_argument("--padding", type=finite_nonnegative, default=DEFAULT_PADDING,
                         help="Uniform outer padding in em (default: 0.02)")
     parser.add_argument("--fill", default="currentColor",
@@ -384,7 +470,8 @@ def main() -> int:
         parser.error("--fill must be currentColor, black, white, #RGB or #RRGGBB")
     try:
         generate(args.font, args.out, [*BRANDS, *args.brand], args.gap,
-                 args.padding, args.fill, args.allow_other_font, not args.no_preview, args.italic_font)
+                 args.padding, args.fill, args.allow_other_font, not args.no_preview, args.italic_font,
+                 wght=args.wght, wdth=args.wdth)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"Error: {error}\n")
     return 0

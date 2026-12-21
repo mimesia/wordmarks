@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import hashlib
@@ -121,7 +122,12 @@ class GeneratorTests(unittest.TestCase):
             for name, label in [("xyz", "xyz"), ("com", "com")]:
                 node = ET.parse(out / f"mimesia-{name}.svg").getroot()
                 self.assertEqual(node.find("s:title", ns).text, f"Mimesia · {label}")
-            self.assertEqual((out / "preview.html").read_text(encoding="utf-8").count("<img "), 17)
+            proof = (out / "preview.html").read_text(encoding="utf-8")
+            self.assertEqual(proof.count("<img "), 34)
+            self.assertIn("background: #2269ca", proof)
+            self.assertIn("filter: brightness(0) invert(1)", proof)
+            for f in files:
+                self.assertEqual(proof.count(f'src="{f.name}"'), 2)
             self.assertEqual(len(list(out.iterdir())), 18)
 
             # Italic suffix must use the true italic glyphs rather than a roman suffix
@@ -140,7 +146,8 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(before, {f.name: hashlib.sha256(f.read_bytes()).digest() for f in out.iterdir()})
 
             with TTFont(path) as tt:
-                location = {"wght": 500, "wdth": 90}
+                location = gm.design_axes()
+                self.assertEqual(location, {"wght": 600, "wdth": 90})
                 shaped = gm.shape_runs(path.read_bytes(), 1000, location, ["Mi", "M", "i"])
                 self.assertEqual(
                     sum(g[1] for g in shaped["Mi"]),
@@ -148,16 +155,71 @@ class GeneratorTests(unittest.TestCase):
                 )
                 glyphs = tt.getGlyphSet(location=location)
                 run = gm.outline_run(tt, glyphs, "M", shaped["M"])
-                self.assertEqual(run.bounds[2] - run.bounds[0], 265)
+                self.assertEqual(run.bounds[2] - run.bounds[0], 290)
                 texts = ["Mimesia", gm.SEPARATOR, "Company"]
                 shaped = gm.shape_runs(path.read_bytes(), 1000, location, texts)
                 runs = [gm.outline_run(tt, glyphs, s, shaped[s]) for s in texts]
-                mark = gm.compose(*runs, 125)
-                self.assertEqual(mark.bounds[2], sum(r.bounds[2] - r.bounds[0] for r in runs) + 250)
+                mark = gm.compose(*runs, gm.DEFAULT_GAP * 1000)
+                self.assertEqual(mark.bounds[2], sum(r.bounds[2] - r.bounds[0] for r in runs) + 300)
+                _, custom = gm.font_location(tt, False, True, gm.design_axes(500, 85))
+                self.assertEqual(custom, {"wght": 500, "wdth": 85})
+                shaped = gm.shape_runs(path.read_bytes(), 1000, custom, ["M"])
+                run = gm.outline_run(tt, tt.getGlyphSet(location=custom), "M", shaped["M"])
+                self.assertEqual(run.bounds[2] - run.bounds[0], 255)
+
+            custom_args = (path, root / "custom", list(gm.BRANDS), gm.DEFAULT_GAP,
+                           gm.DEFAULT_PADDING, "currentColor", True, False, italic_path)
+            gm.generate(*custom_args, wght=500, wdth=85)
+            for name in ("mimesia-company.svg", "mimesia-xyz.svg"):
+                self.assertNotEqual((out / name).read_bytes(), (root / "custom" / name).read_bytes())
+            with self.assertRaisesRegex(ValueError, "wdth=70"):
+                gm.generate(*custom_args, wdth=70)
+            with self.assertRaisesRegex(ValueError, "wght=1000"):
+                gm.generate(*custom_args, wght=1000)
 
             with self.assertRaisesRegex(ValueError, "Expected Myriad Variable"):
                 gm.generate(path, root / "reject", list(gm.BRANDS), 0.125, 0.02,
                             "currentColor", False, False, italic_path)
+
+    def test_readme_gallery(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            svg = root / "svg"
+            svg.mkdir()
+            readme = root / "README.md"
+            readme.write_text("# Before\n\n" + gm.README_START + "\nOld\n" +
+                              gm.README_END + "\n\n# After\n", encoding="utf-8")
+            for name, label in (("xyz", "Mimesia · xyz"), ("company", "Mimesia · Company"),
+                                ("studio", "Mimesia · Studio")):
+                (svg / f"mimesia-{name}.svg").write_text(
+                    f'<svg xmlns="http://www.w3.org/2000/svg" aria-label="{label}"/>',
+                    encoding="utf-8")
+            self.assertTrue(gm.refresh_readme_gallery(svg, readme))
+            updated = readme.read_text(encoding="utf-8")
+            self.assertTrue(updated.startswith("# Before\n"))
+            self.assertTrue(updated.endswith("# After\n"))
+            self.assertEqual(updated.count("<img "), 3)
+            self.assertLess(updated.index("mimesia-company.svg"), updated.index("mimesia-xyz.svg"))
+            self.assertLess(updated.index("mimesia-xyz.svg"), updated.index("mimesia-studio.svg"))
+            self.assertIn('alt="Mimesia · xyz" height="32"', updated)
+            self.assertFalse(gm.refresh_readme_gallery(svg, readme))
+            (svg / "mimesia-studio.svg").unlink()
+            self.assertTrue(gm.refresh_readme_gallery(svg, readme))
+            self.assertNotIn("mimesia-studio.svg", readme.read_text(encoding="utf-8"))
+
+    def test_axis_arguments(self):
+        parser = argparse.ArgumentParser()
+        gm.add_axis_arguments(parser)
+        default = parser.parse_args([])
+        self.assertEqual((default.wght, default.wdth), (600, 90))
+        chosen = parser.parse_args(["--wght", "525.5", "--wdth", "85"])
+        self.assertEqual((chosen.wght, chosen.wdth), (525.5, 85))
+        aliases = parser.parse_args(["--weight", "500", "--width", "80"])
+        self.assertEqual((aliases.wght, aliases.wdth), (500, 80))
+        self.assertEqual(gm.DEFAULT_GAP, .15)
+        for invalid in (float("nan"), float("inf"), 0, -1):
+            with self.assertRaises(ValueError):
+                gm.design_axes(invalid, 90)
 
     def test_brand_syntax(self):
         self.assertEqual(gm.parse_brand("_xyz_"), gm.Brand("xyz", True))
