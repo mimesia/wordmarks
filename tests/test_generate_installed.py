@@ -24,12 +24,21 @@ class InstalledGeneratorTests(unittest.TestCase):
             path = make_font(root, is_ttf)
             font_id = gi.QFontDatabase.addApplicationFont(str(path))
             self.assertGreaterEqual(font_id, 0)
+            italic_path = make_font(root, is_ttf, italic=True)
+            italic_id = gi.QFontDatabase.addApplicationFont(str(italic_path))
+            self.assertGreaterEqual(italic_id, 0)
             try:
                 family = gi.QFontDatabase.applicationFontFamilies(font_id)[0]
                 font, resolved, axes = gi.installed_font(family, allow_other_font=True)
                 self.assertEqual(axes["wght"].minimumValue(), 400)
                 self.assertEqual(axes["wght"].maximumValue(), 800)
-                gi.check_weight(font, resolved, axes)
+                gi.check_axes(font, resolved, axes)
+                self.assertEqual(axes["wdth"].minimumValue(), 80)
+                self.assertEqual(axes["wdth"].maximumValue(), 100)
+                italic_font, italic_resolved, italic_axes = gi.installed_font(family, allow_other_font=True, italic=True)
+                gi.check_axes(italic_font, italic_resolved, italic_axes)
+                self.assertNotEqual(gi.outline_data(gi.shape_run(italic_font, italic_resolved, "xyz")),
+                                    gi.outline_data(gi.shape_run(font, resolved, "xyz")))
                 run = gi.shape_run(font, resolved, "M")
                 self.assertAlmostEqual(run.boundingRect().width(), 265.0, delta=0.1)
                 separate = sum(gi.shape_run(font, resolved, c).boundingRect().width() for c in "Mi")
@@ -58,7 +67,7 @@ class InstalledGeneratorTests(unittest.TestCase):
                     self.assertEqual(node[1].attrib["fill"], "currentColor")
                 self.assertEqual(len(heights), 1)
                 self.assertGreater(len(widths), 1)
-                self.assertEqual(ET.parse(out / "mimesia-xyz.svg").getroot()[0].text, "Mimesia · _xyz_")
+                self.assertEqual(ET.parse(out / "mimesia-xyz.svg").getroot()[0].text, "Mimesia · xyz")
                 self.assertEqual((out / "preview.html").read_text(encoding="utf-8").count("<img "), 17)
                 self.assertEqual(len(list(out.iterdir())), 18)
                 hashes = {f.name: hashlib.sha256(f.read_bytes()).digest() for f in out.iterdir()}
@@ -69,6 +78,7 @@ class InstalledGeneratorTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Missing glyphs"):
                     gi.shape_run(font, resolved, "🍎")
             finally:
+                gi.QFontDatabase.removeApplicationFont(italic_id)
                 gi.QFontDatabase.removeApplicationFont(font_id)
 
     def test_truetype(self):

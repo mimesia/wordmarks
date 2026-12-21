@@ -39,8 +39,8 @@ except ImportError as error:
     ) from error
 
 from generate import (
-    BRANDS, DEFAULT_GAP, DEFAULT_PADDING, PREFIX, SEPARATOR, WEIGHT,
-    finite_nonnegative, number, preview_html, slug,
+    BRANDS, DEFAULT_GAP, DEFAULT_PADDING, DESIGN_AXES, PREFIX, SEPARATOR, WEIGHT, WIDTH,
+    finite_nonnegative, number, parse_brand, preview_html, slug,
 )
 
 # Integer design resolution, independent of screen DPI. All inputs are in em.
@@ -59,10 +59,10 @@ def axis_name(axis) -> str:
     return bytes(axis.tag().toString()).decode("ascii")
 
 
-def base_font(family: str) -> QFont:
+def base_font(family: str, italic: bool = False) -> QFont:
     font = QFont(family)
     font.setPixelSize(EM)
-    font.setStyle(QFont.Style.StyleNormal)
+    font.setStyle(QFont.Style.StyleItalic if italic else QFont.Style.StyleNormal)
     font.setWeight(QFont.Weight.Normal)
     font.setKerning(True)
     font.setStyleStrategy(
@@ -77,8 +77,8 @@ def available_axes(font: QFont):
     return info, {axis_name(a): a for a in info.variableAxes()}
 
 
-def installed_font(family: str | None = None, allow_other_font: bool = False):
-    """Select an actual upright variable family and pin every axis."""
+def installed_font(family: str | None = None, allow_other_font: bool = False, *, italic: bool = False):
+    """Select an actual variable face and pin every axis."""
     families = {name.casefold(): name for name in QFontDatabase.families()}
     if family:
         if family.casefold() not in families:
@@ -95,18 +95,20 @@ def installed_font(family: str | None = None, allow_other_font: bool = False):
     for name in candidates:
         if "myriad" not in name.casefold() and not allow_other_font:
             raise ValueError(f"Expected a Myriad family, not {name!r}.")
-        candidate = base_font(name)
-        info, axes = available_axes(candidate)
-        # QFont is only a request. Reject a substituted font and static instances.
-        if info.family().casefold() != name.casefold() or info.italic():
+        # Do not let Qt synthesize italic from the upright font.
+        if italic and not any(QFontDatabase.italic(name, style) for style in QFontDatabase.styles(name)):
             continue
-        weight_axis = axes.get("wght")
-        if weight_axis and weight_axis.minimumValue() <= WEIGHT <= weight_axis.maximumValue():
+        candidate = base_font(name, italic)
+        info, axes = available_axes(candidate)
+        if info.family().casefold() != name.casefold() or info.italic() != italic:
+            continue
+        if all(tag in axes and axes[tag].minimumValue() <= value <= axes[tag].maximumValue()
+               for tag, value in DESIGN_AXES.items()):
             choices.append((candidate, info.family(), axes))
     if not choices:
         raise ValueError(
-            "No upright Myriad variable face with a wght axis supporting 500 was found. "
-            "Use --list-fonts to inspect installed families and axes."
+            f"No genuine {'italic' if italic else 'upright'} Myriad variable face supporting "
+            "wght=500 and wdth=90 was found. Use --list-fonts to inspect installed faces and axes."
         )
     if len(choices) > 1:
         preferred = [
@@ -123,10 +125,10 @@ def installed_font(family: str | None = None, allow_other_font: bool = False):
             )
     font, resolved, axes = choices[0]
     for name, axis in axes.items():
-        font.setVariableAxis(axis.tag(), WEIGHT if name == "wght" else axis.defaultValue())
+        font.setVariableAxis(axis.tag(), DESIGN_AXES.get(name, axis.defaultValue()))
     actual, _ = available_axes(font)
-    if actual.family().casefold() != resolved.casefold() or actual.italic():
-        raise ValueError("The requested axes resolved to a different or italic font.")
+    if actual.family().casefold() != resolved.casefold() or actual.italic() != italic:
+        raise ValueError("The requested axes resolved to a different family or style.")
     return font, resolved, axes
 
 
@@ -152,6 +154,13 @@ def shape_run(font: QFont, family: str, text: str) -> QPainterPath:
         raw = run.rawFont()
         if not raw.isValid() or raw.familyName().casefold() != family.casefold():
             raise ValueError(f"Font substitution while shaping {text!r}: {raw.familyName()!r}.")
+        if font.italic():
+            # Inspect only style flags, not font outlines or font files. An actual
+            # italic face is required even if Qt reports a synthesized italic style.
+            os2, head = bytes(raw.fontTable("OS/2")), bytes(raw.fontTable("head"))
+            if not ((len(os2) >= 64 and int.from_bytes(os2[62:64], "big") & 1)
+                    or (len(head) >= 46 and int.from_bytes(head[44:46], "big") & 2)):
+                raise ValueError(f"No genuine italic face while shaping {text!r}; synthetic italics are not allowed.")
         glyphs, positions = run.glyphIndexes(), run.positions()
         if not glyphs or len(glyphs) != len(positions) or 0 in glyphs:
             raise ValueError(f"Missing glyphs while shaping {text!r}; no silent fallback.")
@@ -204,24 +213,23 @@ def outline_data(path: QPainterPath) -> str:
     return " ".join(commands)
 
 
-def check_weight(font: QFont, family: str, axes) -> None:
-    """Fail if the desktop renderer ignores the requested variable weight."""
-    axis = axes["wght"]
+def check_axes(font: QFont, family: str, axes) -> None:
+    """Fail if the desktop renderer ignores either requested variable axis."""
     sample = PREFIX
     expected = outline_data(shape_run(font, family, sample))
-    variants = []
-    for endpoint in (axis.minimumValue(), axis.maximumValue()):
-        variant = QFont(font)
-        variant.setVariableAxis(axis.tag(), endpoint)
-        data = outline_data(shape_run(variant, family, sample))
-        variants.append(data)
-        if endpoint != WEIGHT and data == expected:
-            raise ValueError(
-                "The installed font renderer did not apply wght=500 distinctly "
-                "from a different axis coordinate. Do not publish these outlines."
-            )
-    if variants[0] == variants[1]:
-        raise ValueError("The installed font renderer appears to ignore the weight axis.")
+    for tag, target in DESIGN_AXES.items():
+        axis = axes[tag]
+        variants = []
+        for endpoint in (axis.minimumValue(), axis.maximumValue()):
+            variant = QFont(font)
+            variant.setVariableAxis(axis.tag(), endpoint)
+            data = outline_data(shape_run(variant, family, sample))
+            variants.append(data)
+            if endpoint != target and data == expected:
+                raise ValueError(f"The installed font renderer did not apply {tag}={target} distinctly "
+                                 "from a different axis coordinate. Do not publish these outlines.")
+        if variants[0] == variants[1]:
+            raise ValueError(f"The installed font renderer appears to ignore the {tag} axis.")
 
 
 def compose(prefix: QPainterPath, dot: QPainterPath, suffix: QPainterPath,
@@ -241,23 +249,40 @@ def compose(prefix: QPainterPath, dot: QPainterPath, suffix: QPainterPath,
 def generate_installed(
     out: Path, brands: list[str], gap: float, padding: float, fill: str,
     family: str | None = None, preview: bool = True, allow_other_font: bool = False,
+    italic_family: str | None = None,
 ) -> int:
-    font, resolved, axes = installed_font(family, allow_other_font)
-    check_weight(font, resolved, axes)
-    names = [slug(brand) for brand in brands]
+    parsed = [parse_brand(brand) for brand in brands]
+    names = [slug(brand.text) for brand in parsed]
     if len(set(names)) != len(names):
         raise ValueError("Duplicate output filenames; check the brand names.")
-    strings = dict.fromkeys([PREFIX, SEPARATOR, *brands])
-    runs = {text: shape_run(font, resolved, text) for text in strings}
-    marks = [compose(runs[PREFIX], runs[SEPARATOR], runs[b], gap * EM) for b in brands]
+    font, resolved, axes = installed_font(family, allow_other_font)
+    check_axes(font, resolved, axes)
+    strings = dict.fromkeys([PREFIX, SEPARATOR, *(b.text for b in parsed if not b.italic)])
+    roman = {text: shape_run(font, resolved, text) for text in strings}
+    italics = {}
+    if any(b.italic for b in parsed):
+        if italic_family is None:
+            # Usually both faces share one desktop family. Some platforms expose
+            # a separately named italic family instead.
+            if any(QFontDatabase.italic(resolved, style) for style in QFontDatabase.styles(resolved)):
+                italic_family = resolved
+            else:
+                italic_family = next((name for name in QFontDatabase.families()
+                                      if name.casefold() == (resolved + " Italic").casefold()), resolved)
+        italic_font, italic_resolved, italic_axes = installed_font(italic_family, allow_other_font, italic=True)
+        check_axes(italic_font, italic_resolved, italic_axes)
+        italics = {text: shape_run(italic_font, italic_resolved, text)
+                   for text in dict.fromkeys(b.text for b in parsed if b.italic)}
+    marks = [compose(roman[PREFIX], roman[SEPARATOR], (italics if b.italic else roman)[b.text], gap * EM)
+             for b in parsed]
     pad = padding * EM
     # Qt uses downward-positive Y; all runs share baseline Y=0.
     top = math.floor(min(mark.boundingRect().top() for mark in marks) - pad)
     bottom = math.ceil(max(mark.boundingRect().bottom() for mark in marks) + pad)
     height = bottom - top
     assets, items = {}, []
-    for name, brand, mark in zip(names, brands, marks):
-        label = f"{PREFIX} {SEPARATOR} {brand}"
+    for name, brand, mark in zip(names, parsed, marks):
+        label = f"{PREFIX} {SEPARATOR} {brand.text}"
         filename = name + ".svg"
         width = math.ceil(mark.boundingRect().width() + 2 * pad)
         outline = QPainterPath(mark)
@@ -278,7 +303,7 @@ def generate_installed(
     for filename, markup in assets.items():
         (out / filename).write_text(markup, encoding="utf-8", newline="\n")
     coordinates = ", ".join(
-        f"{name}={number(WEIGHT if name == 'wght' else axis.defaultValue())}"
+        f"{name}={number(DESIGN_AXES.get(name, axis.defaultValue()))}"
         for name, axis in axes.items()
     )
     print(f"{resolved}: {coordinates}")
@@ -294,21 +319,25 @@ def list_fonts() -> None:
         print("No Myriad fonts found. Install the family in Creative Cloud's Added fonts.")
         return
     for family in candidates:
-        info, axes = available_axes(base_font(family))
-        coordinates = ", ".join(
-            f"{name}: {number(axis.minimumValue())}–{number(axis.maximumValue())} "
-            f"(default {number(axis.defaultValue())})" for name, axis in axes.items()
-        )
-        print(f"{family}: {coordinates or 'no variable axes exposed'}")
-        if info.family() != family:
-            print(f"  Resolved family: {info.family()}")
+        for italic in (False, True):
+            if italic and not any(QFontDatabase.italic(family, style) for style in QFontDatabase.styles(family)):
+                continue
+            info, axes = available_axes(base_font(family, italic))
+            coordinates = ", ".join(
+                f"{name}: {number(axis.minimumValue())}–{number(axis.maximumValue())} "
+                f"(default {number(axis.defaultValue())})" for name, axis in axes.items()
+            )
+            print(f"{family} ({'italic' if italic else 'upright'}): {coordinates or 'no variable axes exposed'}")
+            if info.family() != family:
+                print(f"  Resolved family: {info.family()}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--list-fonts", action="store_true", help="List installed Myriad families and axes")
-    parser.add_argument("--family", help="Exact locally installed Myriad family name")
+    parser.add_argument("--family", help="Exact locally installed upright Myriad family name")
+    parser.add_argument("--italic-family", help="Exact italic Myriad family name, if separately listed")
     parser.add_argument("--out", type=Path, default=Path("svg"), help="Output directory (default: svg)")
     parser.add_argument("--gap", type=finite_nonnegative, default=DEFAULT_GAP,
                         help="Visible gap on either side of the dot in em")
@@ -317,7 +346,7 @@ def main() -> int:
     parser.add_argument("--fill", default="currentColor",
                         help="SVG fill; currentColor (default), black, white or #RRGGBB")
     parser.add_argument("--brand", action="append", default=[], metavar="SUFFIX",
-                        help="Append an additional brand suffix; repeat as needed")
+                        help="Append a brand suffix; enclose the entire suffix in underscores for italics")
     parser.add_argument("--no-preview", action="store_true", help="Write only SVG files")
     args = parser.parse_args()
     if not re.fullmatch(r"currentColor|black|white|#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?", args.fill):
@@ -329,7 +358,7 @@ def main() -> int:
         else:
             generate_installed(
                 args.out, [*BRANDS, *args.brand], args.gap, args.padding, args.fill,
-                args.family, not args.no_preview,
+                args.family, not args.no_preview, italic_family=args.italic_family,
             )
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"Error: {error}\n")

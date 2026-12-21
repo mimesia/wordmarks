@@ -15,7 +15,7 @@ from fontTools.ttLib import TTFont
 import generate as gm
 
 
-def make_master(path: Path, weight: int, is_ttf: bool) -> None:
+def make_master(path: Path, weight: int, is_ttf: bool, width_axis: int, italic: bool) -> None:
     """Create a simple geometric font fixture, never a substitute wordmark font."""
     chars = set("".join(gm.BRANDS) + gm.PREFIX + gm.SEPARATOR)
     cmap = {ord(c): f"g{ord(c):04X}" for c in sorted(chars)}
@@ -28,55 +28,64 @@ def make_master(path: Path, weight: int, is_ttf: bool) -> None:
         x = 30
         y = -170 if c in "gjpy_" else (240 if c == gm.SEPARATOR else 0)
         width = (100 + (weight - 400) // 8) if c == gm.SEPARATOR else (240 + (weight - 400) // 4)
+        width += (width_axis - 90) * 2
         top = y + 100 if c in "_" + gm.SEPARATOR else (700 if c.isupper() else 490)
         pen = TTGlyphPen(None) if is_ttf else T2CharStringPen(0, None)
         pen.moveTo((x, y))
         pen.lineTo((x + width, y))
-        pen.lineTo((x + width, top))
-        pen.lineTo((x, top))
+        pen.lineTo((x + width + (90 if italic else 0), top))
+        pen.lineTo((x + (90 if italic else 0), top))
         pen.closePath()
         outlines[name] = pen.glyph() if is_ttf else pen.getCharString()
         metrics[name] = (width + 70, x)
+    style = ("Regular" if weight == 400 else "Bold") if not italic else ("Italic" if weight == 400 else "Bold Italic")
+    unique = f"FixtureSans-{weight}-{width_axis}-{style.replace(' ', '')}"
     if is_ttf:
         builder.setupGlyf(outlines)
     else:
         builder.setupCFF(
-            f"FixtureSans-{weight}",
-            {"FullName": f"Fixture Sans {weight}", "FamilyName": "Fixture Sans",
-             "Weight": "Regular"}, outlines, {},
+            unique,
+            {"FullName": f"Fixture Sans {style}", "FamilyName": "Fixture Sans",
+             "Weight": "Regular", "ItalicAngle": -12 if italic else 0}, outlines, {},
         )
     builder.setupHorizontalMetrics(metrics)
     builder.setupHorizontalHeader(ascent=800, descent=-200)
     builder.setupNameTable({
-        "familyName": "Fixture Sans", "styleName": "Regular" if weight == 400 else "Bold",
-        "uniqueFontIdentifier": f"Fixture Sans {weight}", "fullName": f"Fixture Sans {weight}",
-        "psName": f"FixtureSans-{weight}",
+        "familyName": "Fixture Sans", "styleName": style,
+        "uniqueFontIdentifier": unique, "fullName": f"Fixture Sans {style}",
+        "psName": unique,
     })
     builder.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWinAscent=800,
-                     usWinDescent=200, usWeightClass=weight)
-    builder.setupPost()
+                     usWinDescent=200, usWeightClass=weight, fsSelection=1 if italic else 0)
+    builder.font["head"].macStyle = 2 if italic else 0
+    builder.setupPost(italicAngle=-12 if italic else 0)
     addOpenTypeFeaturesFromString(
         builder.font, f'feature kern {{ pos {cmap[ord("M")]} {cmap[ord("i")]} -40; }} kern;',
     )
     builder.save(path)
 
 
-def make_font(root: Path, is_ttf: bool) -> Path:
+def make_font(root: Path, is_ttf: bool, italic: bool = False) -> Path:
     suffix = "ttf" if is_ttf else "otf"
     ds = DesignSpaceDocument()
     axis = AxisDescriptor()
     axis.name, axis.tag = "Weight", "wght"
     axis.minimum, axis.default, axis.maximum = 400, 400, 800
     ds.addAxis(axis)
+    axis = AxisDescriptor()
+    axis.name, axis.tag = "Width", "wdth"
+    axis.minimum, axis.default, axis.maximum = 80, 100, 100
+    ds.addAxis(axis)
     for weight in (400, 800):
-        path = root / f"{weight}.{suffix}"
-        make_master(path, weight, is_ttf)
-        source = SourceDescriptor()
-        source.path, source.name = str(path), str(weight)
-        source.location = {"Weight": weight}
-        ds.addSource(source)
+        for width in (80, 100):
+            path = root / f"{weight}-{width}-{italic}.{suffix}"
+            make_master(path, weight, is_ttf, width, italic)
+            source = SourceDescriptor()
+            source.path, source.name = str(path), f"{weight}-{width}"
+            source.location = {"Weight": weight, "Width": width}
+            ds.addSource(source)
     font, _, _ = varLib.build(ds)
-    path = root / f"fixture.{suffix}"
+    path = root / f"fixture-{italic}.{suffix}"
     font.save(path)
     font.close()
     return path
@@ -87,9 +96,10 @@ class GeneratorTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             path = make_font(root, is_ttf)
+            italic_path = make_font(root, is_ttf, italic=True)
             out = root / "svg"
             args = (path, out, list(gm.BRANDS), gm.DEFAULT_GAP,
-                    gm.DEFAULT_PADDING, "currentColor", True, True)
+                    gm.DEFAULT_PADDING, "currentColor", True, True, italic_path)
             self.assertEqual(gm.generate(*args), 17)
             files = sorted(out.glob("*.svg"))
             self.assertEqual(len(files), 17)
@@ -108,18 +118,29 @@ class GeneratorTests(unittest.TestCase):
                 self.assertEqual(node.attrib["aria-label"], node.find("s:title", ns).text)
             self.assertEqual(len(heights), 1)
             self.assertGreater(len(widths), 1)
-            for name, label in [("xyz", "_xyz_"), ("com", "com")]:
+            for name, label in [("xyz", "xyz"), ("com", "com")]:
                 node = ET.parse(out / f"mimesia-{name}.svg").getroot()
                 self.assertEqual(node.find("s:title", ns).text, f"Mimesia · {label}")
             self.assertEqual((out / "preview.html").read_text(encoding="utf-8").count("<img "), 17)
             self.assertEqual(len(list(out.iterdir())), 18)
 
+            # Italic suffix must use the true italic glyphs rather than a roman suffix
+            # or literal underscores. A second generation with plain xyz must differ.
+            gm.generate(path, root / "roman", ["xyz", "Company"], gm.DEFAULT_GAP,
+                        gm.DEFAULT_PADDING, "currentColor", True, False)
+            italic = ET.parse(out / "mimesia-xyz.svg").getroot()[1].attrib["d"]
+            roman = ET.parse(root / "roman" / "mimesia-xyz.svg").getroot()[1].attrib["d"]
+            self.assertNotEqual(italic, roman)
+            with self.assertRaisesRegex(ValueError, "require --italic-font"):
+                gm.generate(path, root / "missing", ["_xyz_"], 0.125, 0.02, "currentColor", True, False)
+            with self.assertRaisesRegex(ValueError, "genuine italic"):
+                gm.generate(path, root / "fake", ["_xyz_"], 0.125, 0.02, "currentColor", True, False, path)
             before = {f.name: hashlib.sha256(f.read_bytes()).digest() for f in out.iterdir()}
             gm.generate(*args)
             self.assertEqual(before, {f.name: hashlib.sha256(f.read_bytes()).digest() for f in out.iterdir()})
 
             with TTFont(path) as tt:
-                location = {"wght": 500}
+                location = {"wght": 500, "wdth": 90}
                 shaped = gm.shape_runs(path.read_bytes(), 1000, location, ["Mi", "M", "i"])
                 self.assertEqual(
                     sum(g[1] for g in shaped["Mi"]),
@@ -136,7 +157,14 @@ class GeneratorTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "Expected Myriad Variable"):
                 gm.generate(path, root / "reject", list(gm.BRANDS), 0.125, 0.02,
-                            "currentColor", False, False)
+                            "currentColor", False, False, italic_path)
+
+    def test_brand_syntax(self):
+        self.assertEqual(gm.parse_brand("_xyz_"), gm.Brand("xyz", True))
+        self.assertEqual(gm.parse_brand("x_y_z"), gm.Brand("x_y_z"))
+        self.assertEqual(gm.parse_brand("Gallery"), gm.Brand("Gallery"))
+        with self.assertRaises(ValueError):
+            gm.parse_brand("__")
 
     def test_truetype(self):
         self.check_fixture(True)
