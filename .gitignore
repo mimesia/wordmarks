@@ -1,0 +1,24 @@
+# Licensed fonts must remain local, wherever in this repository they are stored.
+/fonts/
+*.[oO][tT][fF]
+*.[tT][tT][fF]
+*.[tT][tT][cC]
+*.[oO][tT][cC]
+*.[wW][oO][fF][fF]
+*.[wW][oO][fF][fF]2
+*.[pP][fF][bB]
+*.[pP][fF][aA]
+*.[dD][fF][oO][nN][tT]
+
+# Python environment and local proof sheet.
+/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+/svg/preview.html
+
+# Local editor and system files.
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,2 @@
+fonttools==4.61.1
+uharfbuzz>=0.39,<1
